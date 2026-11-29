@@ -25,6 +25,8 @@ from .seed_prices import (
 
 logger = logging.getLogger(__name__)
 
+ERROR_LOG_EVERY = 120  # while step() keeps failing, one summary line per ~60 s at 0.5 s ticks
+
 
 class GBMSimulator:
     """Correlated geometric Brownian motion. Pure maths: sync, no I/O, no cache.
@@ -209,6 +211,7 @@ class SimulatorDataSource(MarketDataSource):
 
     async def _run_loop(self) -> None:
         assert self._sim is not None
+        failures = 0  # consecutive failed steps
         while True:
             await asyncio.sleep(self._interval)  # start() already wrote tick 0
             try:
@@ -216,4 +219,13 @@ class SimulatorDataSource(MarketDataSource):
                 for t, price in self._sim.step().items():
                     self._cache.update(t, price, now)
             except Exception:
-                logger.exception("Simulator step failed")  # never kill the loop
+                failures += 1  # never kill the loop
+                if failures == 1:
+                    logger.exception("Simulator step failed")
+                elif failures % ERROR_LOG_EVERY == 0:
+                    # A persistent fault would otherwise log a traceback every tick.
+                    logger.error("Simulator step still failing (%d consecutive)", failures)
+                continue
+            if failures:
+                logger.info("Simulator recovered after %d failed steps", failures)
+                failures = 0

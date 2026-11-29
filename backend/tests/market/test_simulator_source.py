@@ -6,12 +6,14 @@ import logging
 import numpy as np
 import pytest
 
+from app.market import simulator as sim_module
 from app.market.cache import PriceCache
 from app.market.seed_prices import SEED_PRICES
 from app.market.simulator import GBMSimulator, SimulatorDataSource
 
+from ..helpers import eventually
 
-@pytest.mark.asyncio
+
 class TestSimulatorDataSource:
     """Integration tests for the SimulatorDataSource."""
 
@@ -34,10 +36,7 @@ class TestSimulatorDataSource:
         await source.start(["AAPL"])
 
         initial_version = cache.version
-        await asyncio.sleep(0.3)  # Several update cycles
-
-        # Version should have incremented (prices updated)
-        assert cache.version > initial_version
+        await eventually(lambda: cache.version > initial_version)  # prices updated
 
         await source.stop()
 
@@ -120,10 +119,8 @@ class TestSimulatorDataSource:
         await source.start(["AAPL"])
 
         initial_version = cache.version
-        await asyncio.sleep(0.05)  # Should get ~5 updates
-
-        # Should have multiple updates with fast interval
-        assert cache.version > initial_version + 2
+        # Several updates with a fast interval (polled, so a slow runner cannot flake)
+        await eventually(lambda: cache.version > initial_version + 2)
 
         await source.stop()
 
@@ -233,10 +230,31 @@ class TestSimulatorDataSourceContract:
 
         src._sim.step = flaky
         v = cache.version
-        await asyncio.sleep(0.08)
+        await eventually(lambda: calls["n"] >= 2 and cache.version > v)
         assert "Simulator step failed" in caplog.text
         assert not src._task.done()
-        assert cache.version > v
+        await src.stop()
+
+    async def test_persistent_step_failure_logs_once_then_summarises(self, caplog, monkeypatch):
+        """REVIEW R13: a fault that never clears must not log a traceback every tick."""
+        monkeypatch.setattr(sim_module, "ERROR_LOG_EVERY", 5)
+        caplog.set_level(logging.INFO, logger="app.market.simulator")
+        src, cache = self.make(update_interval=0.001)
+        await src.start(["AAPL"])
+        real_step = src._sim.step
+        calls = {"n": 0}
+
+        def broken():
+            calls["n"] += 1
+            if calls["n"] <= 12:
+                raise ValueError("boom")
+            return real_step()
+
+        src._sim.step = broken
+        await eventually(lambda: "recovered after 12" in caplog.text)
+        await src.stop()
+        assert caplog.text.count("Simulator step failed") == 1  # one traceback
+        assert caplog.text.count("still failing") == 2  # at 5 and 10
         await src.stop()
 
     async def test_seeded_sources_reproducible(self):

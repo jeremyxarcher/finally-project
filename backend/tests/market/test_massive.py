@@ -20,6 +20,7 @@ from app.market.massive_client import (
     recent_weekdays,
 )
 
+from ..helpers import eventually
 from .fakes import BAD_KEY, FORBIDDEN, NOT_FOUND, RATE_LIMITED, FakeMassiveClient, snapshot_json
 
 
@@ -362,6 +363,5 @@ async def test_poll_loop_uses_backoff_delay():
     fake = FakeMassiveClient({"AAPL": snapshot_json("AAPL", last=1.0)})
     src, cache = make(fake, poll_interval=0.01)
     await src.start(["AAPL"])
-    await asyncio.sleep(0.05)
-    assert len(fake.calls) > 2  # background loop is polling
+    await eventually(lambda: len(fake.calls) > 2)  # background loop is polling
     await src.stop()

@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: carry out a comprehensive review when requested
+description: Reviews the project specification (planning/PLAN.md) and writes feedback to planning/REVIEW.md. Use only for reviewing the plan document, not for reviewing code (use the code-review skill for that).
 model: haiku
 ---
 

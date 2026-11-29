@@ -4,7 +4,7 @@
 
 ```bash
 cd backend
-uv sync --extra dev   # Install all dependencies including test/lint tools (Python 3.12, pinned by .python-version)
+uv sync   # Installs runtime + the "dev" dependency group (pytest, ruff, rich). Python 3.12, pinned by .python-version
 ```
 
 ## Market Data API
@@ -61,14 +61,15 @@ Default tickers: AAPL, GOOGL, MSFT, AMZN, TSLA, NVDA, META, JPM, V, NFLX. Seed p
 
 ### Massive mode
 
-`MassiveDataSource` detects the plan at runtime: `snapshot` mode (Starter+, one `get_snapshot_all` per 15 s poll) or `eod` mode (free plan, where snapshots return 403: grouped daily bars refreshed every 15 min). 429 → backoff ×2 capped at 120 s; bad key → logged once. Tests use `tests/market/fakes.py` (`FakeMassiveClient`, built from real SDK models — do not use `MagicMock` snapshots).
+`MassiveDataSource` detects the plan at runtime: `snapshot` mode (Starter+, one `get_snapshot_all` per 15 s poll) or `eod` mode (free plan, where snapshots return 403: grouped daily bars refreshed every 15 min). 429 → backoff ×2 capped at 120 s; bad key → logged once. Tests use `tests/market/fakes.py` (`FakeMassiveClient`, built from real SDK models — do not use `MagicMock` snapshots). For anything driven by a background loop, wait with `tests/helpers.py::eventually(cond)` rather than a fixed `sleep` + assert.
 
 ## Running Tests
 
 ```bash
-uv run --extra dev pytest -v              # All tests
-uv run --extra dev pytest --cov=app       # With coverage
-uv run --extra dev ruff check app/ tests/ # Lint
+uv run pytest -v              # All tests
+uv run pytest --cov=app       # With coverage
+uv run ruff check .           # Lint
+uv run ruff format --check .  # Format check (run `uv run ruff format .` to fix)
 ```
 
 ## Demo

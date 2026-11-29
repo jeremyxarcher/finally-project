@@ -15,14 +15,17 @@ FastAPI backend for the FinAlly AI Trading Workstation.
     - `stream.py` - SSE streaming endpoint
     - `seed_prices.py` - Default ticker prices and parameters
 
+- `app/tickers.py` - Ticker validation and tracked-set (watchlist ∪ positions) helpers
+
 - `tests/` - Unit and integration tests
+  - `helpers.py` - `eventually()` polling helper for loop-driven tests
   - `market/` - Market data tests
 
 ## Running Tests
 
 ```bash
-# Install dependencies
-uv sync --dev
+# Install dependencies (runtime + dev group: pytest, ruff, rich)
+uv sync
 
 # Run all tests
 uv run pytest
@@ -45,10 +48,13 @@ uv run pytest -v
 
 ```bash
 # Install dependencies
-uv sync --dev
+uv sync
 
 # Run linter
 uv run ruff check .
+
+# Check formatting
+uv run ruff format --check .
 
 # Format code
 uv run ruff format .

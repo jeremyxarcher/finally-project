@@ -9,16 +9,18 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "numpy>=2.0.0",
     "massive>=1.0.0",
-    "rich>=13.0.0",
     "python-dotenv>=1.0.0",
 ]
 
-[project.optional-dependencies]
+# PEP 735 groups: `uv sync` / `uv run` install "dev" by default,
+# and the Dockerfile's `uv sync --frozen --no-dev` leaves it out.
+[dependency-groups]
 dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=5.0.0",
     "ruff>=0.7.0",
+    "rich>=13.0.0",  # market_data_demo.py only
 ]
 
 [build-system]
