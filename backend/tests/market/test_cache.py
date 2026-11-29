@@ -97,7 +97,62 @@ class TestPriceCache:
         assert update.timestamp == custom_ts
 
     def test_price_rounding(self):
-        """Test that prices are rounded to 2 decimal places."""
+        """Prices are rounded to 4 decimal places (sub-dollar tickers keep precision)."""
         cache = PriceCache()
-        update = cache.update("AAPL", 190.12345)
-        assert update.price == 190.12
+        update = cache.update("AAPL", 190.123456)
+        assert update.price == 190.1235
+        assert cache.update("PENNY", 0.00456).price == 0.0046
+
+    def test_timestamp_zero_is_kept(self):
+        """0.0 is a valid timestamp, not 'missing' (REVIEW C6)."""
+        cache = PriceCache()
+        assert cache.update("AAPL", 1.0, timestamp=0.0).timestamp == 0.0
+
+    def test_remove_bumps_version_only_when_present(self):
+        cache = PriceCache()
+        cache.update("AAPL", 1.0)
+        v = cache.version
+        cache.remove("AAPL")
+        assert cache.version == v + 1
+        cache.remove("AAPL")
+        assert cache.version == v + 1
+
+    def test_last_updated(self):
+        cache = PriceCache()
+        assert cache.last_updated is None
+        cache.update("AAPL", 1.0, timestamp=100.0)
+        cache.update("MSFT", 1.0, timestamp=50.0)  # older: does not move it back
+        assert cache.last_updated == 100.0
+        cache.update("AAPL", 1.1, timestamp=200.0)
+        assert cache.last_updated == 200.0
+
+    def test_change_from_previous_tick(self):
+        cache = PriceCache()
+        cache.update("A", 10)
+        u = cache.update("A", 11)
+        assert (u.previous_price, u.direction, u.change, u.change_percent) == (10, "up", 1.0, 10.0)
+
+    def test_get_all_is_a_copy(self):
+        cache = PriceCache()
+        cache.update("AAPL", 1.0)
+        snapshot = cache.get_all()
+        snapshot.clear()
+        assert "AAPL" in cache
+
+    def test_thread_safety(self):
+        """Concurrent writers from threads (Massive uses to_thread) do not lose updates."""
+        import threading
+
+        cache = PriceCache()
+
+        def writer(t):
+            for i in range(1000):
+                cache.update(t, 100 + i)
+
+        threads = [threading.Thread(target=writer, args=(f"T{n}",)) for n in range(8)]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert cache.version == 8000
+        assert len(cache) == 8

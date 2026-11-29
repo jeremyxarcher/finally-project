@@ -1,6 +1,8 @@
 """Tests for GBMSimulator."""
 
-from app.market.seed_prices import SEED_PRICES
+import numpy as np
+
+from app.market.seed_prices import DEFAULT_PARAMS, SEED_PRICES, TICKER_PARAMS
 from app.market.simulator import GBMSimulator
 
 
@@ -120,12 +122,125 @@ class TestGBMSimulator:
         """Test that default dt is a reasonable small value."""
         assert 0 < GBMSimulator.DEFAULT_DT < 0.0001
 
-    def test_prices_rounded_to_two_decimals(self):
-        """Test that prices are rounded to 2 decimal places."""
-        sim = GBMSimulator(tickers=["AAPL"])
-        result = sim.step()
-        price_str = str(result["AAPL"])
-        # Check that we have at most 2 decimal places
-        if '.' in price_str:
-            decimal_part = price_str.split('.')[1]
-            assert len(decimal_part) <= 2
+    def test_step_returns_unrounded_floats(self):
+        """step() is unrounded; the cache rounds to 4 dp (REVIEW C10)."""
+        sim = GBMSimulator(["AAPL", "MSFT"], event_probability=0, rng=np.random.default_rng(1))
+        prices = [sim.step() for _ in range(20)]
+        assert any(round(p, 2) != p for p in prices[-1].values())
+
+
+DEFAULTS = ["AAPL", "GOOGL", "MSFT", "AMZN", "TSLA", "NVDA", "META", "JPM", "V", "NFLX"]
+
+
+class TestGBMDeterminismAndMaths:
+    def test_seeded_runs_are_identical(self):
+        a = GBMSimulator(["AAPL", "MSFT", "ZZZ"], rng=np.random.default_rng(1))
+        b = GBMSimulator(["AAPL", "MSFT", "ZZZ"], rng=np.random.default_rng(1))
+        assert a.get_price("ZZZ") == b.get_price("ZZZ")  # random seed price too
+        assert [a.step() for _ in range(200)] == [b.step() for _ in range(200)]
+
+    def test_different_seeds_diverge(self):
+        a = GBMSimulator(["AAPL"], rng=np.random.default_rng(1))
+        b = GBMSimulator(["AAPL"], rng=np.random.default_rng(2))
+        assert a.step() != b.step()
+
+    def test_log_return_mean_and_std(self):
+        """With dt=1/252 the log-returns match (mu - sigma^2/2)dt and sigma*sqrt(dt)."""
+        dt = 1 / 252
+        sim = GBMSimulator(["MSFT"], dt=dt, event_probability=0, rng=np.random.default_rng(3))
+        mu, sigma = TICKER_PARAMS["MSFT"]["mu"], TICKER_PARAMS["MSFT"]["sigma"]
+        prev = sim.get_price("MSFT")
+        rets = []
+        for _ in range(50_000):
+            p = sim.step()["MSFT"]
+            rets.append(np.log(p / prev))
+            prev = p
+        rets = np.array(rets)
+        expected_sd = sigma * np.sqrt(dt)
+        assert abs(rets.std() - expected_sd) / expected_sd < 0.02
+        # mean: standard error is sd/sqrt(n) ~ 5.6e-5; allow 4 SE
+        assert abs(rets.mean() - (mu - sigma**2 / 2) * dt) < 4 * expected_sd / np.sqrt(len(rets))
+
+    def test_empirical_correlations(self):
+        sim = GBMSimulator(
+            ["AAPL", "MSFT", "JPM", "V", "TSLA"],
+            dt=1 / 252,
+            event_probability=0,
+            rng=np.random.default_rng(7),
+        )
+        tickers = sim.get_tickers()
+        prev = {t: sim.get_price(t) for t in tickers}
+        rows = []
+        for _ in range(20_000):
+            p = sim.step()
+            rows.append([np.log(p[t] / prev[t]) for t in tickers])
+            prev = p
+        r = np.corrcoef(np.array(rows).T)
+        assert abs(r[0, 1] - 0.6) < 0.03  # AAPL/MSFT tech
+        assert abs(r[2, 3] - 0.5) < 0.03  # JPM/V finance
+        assert abs(r[0, 4] - 0.3) < 0.03  # AAPL/TSLA
+        assert abs(r[0, 2] - 0.3) < 0.03  # AAPL/JPM cross-sector
+
+    def test_cholesky_builds_for_70_tickers(self):
+        sim = GBMSimulator(DEFAULTS + [f"X{i}" for i in range(60)], rng=np.random.default_rng(0))
+        assert sim._cholesky.shape == (70, 70)
+        corr = sim._cholesky @ sim._cholesky.T
+        assert np.allclose(np.diag(corr), 1.0)
+        assert np.linalg.eigvalsh(corr).min() > 0
+
+    def test_events_always_fire_with_probability_one(self):
+        """With p=1 every tick moves 2-5% (GBM noise alone is ~0.006%)."""
+        sim = GBMSimulator(["AAPL"], event_probability=1.0, rng=np.random.default_rng(5))
+        prev = sim.get_price("AAPL")
+        for _ in range(200):
+            p = sim.step()["AAPL"]
+            move = abs(p / prev - 1)
+            assert 0.019 < move < 0.051
+            prev = p
+
+    def test_no_events_means_small_moves(self):
+        sim = GBMSimulator(["TSLA"], event_probability=0.0, rng=np.random.default_rng(5))
+        prev = sim.get_price("TSLA")
+        for _ in range(1000):
+            p = sim.step()["TSLA"]
+            assert abs(p / prev - 1) < 0.001
+            prev = p
+
+    def test_prices_stay_positive_with_high_vol_and_events(self):
+        sim = GBMSimulator(
+            ["TSLA"], dt=1 / 252, event_probability=0.5, rng=np.random.default_rng(9)
+        )
+        for _ in range(20_000):
+            assert sim.step()["TSLA"] > 0
+
+    def test_state_stays_in_sync_after_add_remove(self):
+        sim = GBMSimulator(["AAPL", "MSFT", "JPM"], rng=np.random.default_rng(0))
+        sim.add_ticker("PYPL")
+        sim.remove_ticker("MSFT")
+        assert sim.get_tickers() == ["AAPL", "JPM", "PYPL"]
+        assert set(sim._prices) == set(sim._params) == set(sim.get_tickers())
+        assert sim._cholesky.shape == (3, 3)
+        sim.remove_ticker("JPM")
+        sim.remove_ticker("PYPL")
+        assert sim._cholesky is None
+
+    def test_unknown_ticker_params_are_default_and_independent(self):
+        sim = GBMSimulator(["AAPL", "ZZZ"], rng=np.random.default_rng(0))
+        assert sim._params["ZZZ"] == DEFAULT_PARAMS
+        assert sim._params["AAPL"] == TICKER_PARAMS["AAPL"]
+        sim._params["AAPL"]["sigma"] = 9.0
+        sim._params["ZZZ"]["sigma"] = 9.0
+        assert TICKER_PARAMS["AAPL"]["sigma"] != 9.0  # per-ticker copy
+        assert DEFAULT_PARAMS["sigma"] != 9.0
+
+    def test_readded_known_ticker_gets_seed_price(self):
+        sim = GBMSimulator(["AAPL", "MSFT"], rng=np.random.default_rng(0))
+        for _ in range(100):
+            sim.step()
+        sim.remove_ticker("AAPL")
+        sim.add_ticker("AAPL")
+        assert sim.get_price("AAPL") == SEED_PRICES["AAPL"]
+
+    def test_all_default_tickers_have_seed_and_params(self):
+        for t in DEFAULTS:
+            assert t in SEED_PRICES and t in TICKER_PARAMS

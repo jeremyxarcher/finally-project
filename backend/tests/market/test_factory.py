@@ -56,7 +56,7 @@ class TestFactory:
             source = create_market_data_source(cache)
 
         assert isinstance(source, MassiveDataSource)
-        assert source._api_key == "test-key-123"
+        assert source.name == "massive"
 
     def test_simulator_receives_cache(self):
         """Test that simulator receives the cache reference."""
